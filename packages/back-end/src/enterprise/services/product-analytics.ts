@@ -50,6 +50,25 @@ import { FactMetricModel } from "back-end/src/models/FactMetricModel";
 // event tables.
 const PRODUCT_ANALYTICS_SYNC_TIMEOUT_MS = 5000;
 
+// The latest successful result for a config, or null. Only reads: the model
+// returns results only to users who can read the Data Source.
+export async function findCachedProductAnalyticsExploration(
+  context: ReqContext | ApiReqContext,
+  config: ExplorationConfig,
+): Promise<ProductAnalyticsExploration | null> {
+  const existing =
+    await context.models.analyticsExplorations.findLatestByConfig(config, {
+      // Every journey request needs one unused frontier level to project a
+      // display payload. Prefix cache hits are reused; a miss runs SQL with
+      // the full lookahead still in the dataset.
+      minUnusedLookahead:
+        config.dataset?.type === "journey"
+          ? journeyMinUnusedLookahead(config.dataset.lookaheadDepth, "one")
+          : undefined,
+    });
+  return existing ? withRequestedDisplayConfig(existing, config) : null;
+}
+
 export async function runProductAnalyticsExploration(
   context: ReqContext | ApiReqContext,
   config: ExplorationConfig,
@@ -96,19 +115,11 @@ export async function runProductAnalyticsExploration(
   }
 
   if (options.cache !== "never") {
-    const existing =
-      await context.models.analyticsExplorations.findLatestByConfig(config, {
-        // Every journey request needs one unused frontier level to project a
-        // display payload. Prefix cache hits are reused; a miss runs SQL with
-        // the full lookahead still in the dataset.
-        minUnusedLookahead:
-          config.dataset.type === "journey"
-            ? journeyMinUnusedLookahead(config.dataset.lookaheadDepth, "one")
-            : undefined,
-      });
-    if (existing) {
-      return withRequestedDisplayConfig(existing, config);
-    }
+    const existing = await findCachedProductAnalyticsExploration(
+      context,
+      config,
+    );
+    if (existing) return existing;
   }
 
   if (options.cache === "required") {
